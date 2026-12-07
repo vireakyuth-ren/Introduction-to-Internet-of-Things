@@ -3,13 +3,13 @@ import cv2, numpy as np, serial
 import tensorflow as tf
 
 # ---------- CONFIG ----------
-PORT = "COM4"  # ESP32 serial port (check in Device Manager)
+PORT = "/dev/cu.usbserial-0001"  # ESP32 serial port (check in Device Manager)
 BAUD = 115200 
-CAM_INDEX = 0
+CAM_INDEX = 1
 CONF_THRESHOLD = 0.65
 N_FRAMES = 5
 FULL_ALERT_PCT = 80
-USE_MQTT = False
+USE_MQTT = True
 MQTT_HOST, MQTT_TOPIC = "localhost", "smartbin/fill"
 
 # Camera flip: None = off, 1 = mirror left/right, 0 = upside down, -1 = both
@@ -31,6 +31,7 @@ IMG = 224
 
 # ---- serial (optional) ----
 ser = None
+serial_stop = threading.Event()
 try:
     ser = serial.Serial(PORT, BAUD, timeout=0.1, dsrdtr=False, rtscts=False)
     time.sleep(2)
@@ -43,8 +44,13 @@ mqttc = None
 if USE_MQTT:
     import paho.mqtt.client as mqtt
     mqttc = mqtt.Client()
-    mqttc.connect(MQTT_HOST, 1883)
-    mqttc.loop_start()
+    try:
+        mqttc.connect(MQTT_HOST, 1883)
+    except OSError as e:
+        print("WARNING: could not connect to MQTT broker at", MQTT_HOST, "-", e)
+        mqttc = None
+    else:
+        mqttc.loop_start()
 
 state = {"fill": [None, None, None], "item": False, "busy": False,
          "busy_since": 0.0, "last": "-", "conf": 0.0}
@@ -52,16 +58,27 @@ state = {"fill": [None, None, None], "item": False, "busy": False,
 
 def serial_reader():
     buf = b""
-    while True:
-        buf += ser.read(256)
+    while not serial_stop.is_set():
+        try:
+            buf += ser.read(256)
+        except serial.SerialException as e:
+            if not serial_stop.is_set():
+                print("WARNING: ESP32 serial read failed:", e)
+            break
         while b"\n" in buf:
             line, buf = buf.split(b"\n", 1)
+            text = line.decode(errors="replace").strip()
+            if not text:
+                continue
             try:
-                msg = json.loads(line.decode().strip())
-            except Exception:
+                msg = json.loads(text)
+            except json.JSONDecodeError:
+                print("ESP32 serial:", text)
                 continue
             evt = msg.get("evt")
-            if evt == "item":
+            if evt == "ready":
+                print("ESP32 firmware ready")
+            elif evt == "item":
                 state["item"] = True
             elif evt == "fill":
                 state["fill"] = msg["levels"]
@@ -70,10 +87,15 @@ def serial_reader():
                         dict(zip(BIN_ORDER, msg["levels"]))))
             elif evt == "done":
                 state["busy"] = False
+                print("ESP32 completed lid", msg.get("bin", "?"))
+            elif evt == "error":
+                state["busy"] = False
+                print("ESP32 firmware error:", msg.get("msg", "unknown error"))
 
 
 if ser:
-    threading.Thread(target=serial_reader, daemon=True).start()
+    serial_thread = threading.Thread(target=serial_reader, daemon=True)
+    serial_thread.start()
 
 
 def prep(f):
@@ -220,4 +242,6 @@ while True:
 cap.release()
 cv2.destroyAllWindows()
 if ser:
+    serial_stop.set()
+    serial_thread.join()
     ser.close()

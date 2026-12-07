@@ -1,0 +1,16 @@
+apiVersion: 1
+
+datasources:
+  - name: Smart Bin InfluxDB
+    uid: smartbin-influxdb
+    type: influxdb
+    access: proxy
+    url: http://influxdb:8086
+    isDefault: true
+    jsonData:
+      version: Flux
+      organization: smartbin
+      defaultBucket: smartbin
+      tlsSkipVerify: false
+    secureJsonData:
+      token: $INFLUX_TOKEN

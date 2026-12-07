@@ -1,0 +1,3 @@
+.env
+nodered/flows_cred.json
+nodered/.config.*
